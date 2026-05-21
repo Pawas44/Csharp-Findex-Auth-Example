@@ -1,0 +1,24 @@
+# Build folders
+[Bb]in/
+[Oo]bj/
+
+# Visual Studio files
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Executables and debug info
+*.exe
+*.dll
+*.pdb
+*.idb
+
+# NuGet Packages
+*.nupkg
+packages/
+
+# Other temporary files
+*.cache
+*.log
