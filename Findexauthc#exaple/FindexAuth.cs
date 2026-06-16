@@ -8,6 +8,7 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography;
 using System.Net.Security;
 
 // ============================================================
@@ -25,7 +26,7 @@ namespace FindexAuth
     public class api
     {
         // ── Public fields ────────────────────────────────────────────
-        public string name, secret, version, apiUrl;
+        public string name, secret, version, apiUrl, rsaPublicKey;
         public static long responseTime;
 
         public user_data_class  user_data = new user_data_class();
@@ -41,12 +42,13 @@ namespace FindexAuth
         /// ownerid parameter is ignored — only name, secret, version and apiUrl matter.
         /// </summary>
         public api(string name, string ownerid, string secret, string version,
-                   string apiUrl = "https://findexauth.online")
+                   string apiUrl = "https://findexauth.online", string rsaPubKey = "")
         {
             this.name    = name;
             this.secret  = secret;
             this.version = version;
             this.apiUrl  = apiUrl.TrimEnd('/');
+            this.rsaPublicKey = rsaPubKey;
 
             // Force TLS 1.2 so Hostinger HTTPS works
             ServicePointManager.SecurityProtocol |=
@@ -63,6 +65,14 @@ namespace FindexAuth
         public void init()
         {
             if (initialized) return;
+
+            if (string.IsNullOrEmpty(rsaPublicKey)) {
+                // Warning: Fetching public key from server is insecure against MITM.
+                // It is strongly recommended to hardcode rsaPubKey in the api() constructor.
+                string pkJson = Get("/api/1.3/public-key");
+                var pk = Parse(pkJson, false);
+                if (pk.ok) this.rsaPublicKey = pk.Get("public_key");
+            }
 
             var sw = Stopwatch.StartNew();
             string json = Post("/api/1.3/app-info",
@@ -253,6 +263,60 @@ namespace FindexAuth
         public void StopHeartbeat() => heartbeatActive = false;
 
         // ────────────────────────────────────────────────────────────
+        //  get_var()
+        // ────────────────────────────────────────────────────────────
+        public string get_var(string var_name)
+        {
+            if (!initialized) return null;
+            string json = Post("/api/1.3/var",
+                $"{{\"app_name\":\"{J(name)}\",\"app_secret\":\"{J(secret)}\",\"var_name\":\"{J(var_name)}\"}}");
+            var r = Parse(json);
+            if (!r.ok) return null;
+            return r.Get("data");
+        }
+
+        // ────────────────────────────────────────────────────────────
+        //  webhook()
+        // ────────────────────────────────────────────────────────────
+        public void webhook(string webid, string param)
+        {
+            if (!initialized) return;
+            string json = Post("/api/1.3/webhook",
+                $"{{\"app_name\":\"{J(name)}\",\"app_secret\":\"{J(secret)}\",\"webid\":\"{J(webid)}\",\"params\":\"{J(param)}\"}}");
+            var r = Parse(json);
+            response.success = r.ok;
+            response.message = r.message ?? "";
+        }
+
+        // ────────────────────────────────────────────────────────────
+        //  download_file()
+        // ────────────────────────────────────────────────────────────
+        public byte[] download_file(string fileid)
+        {
+            if (!initialized) return null;
+            string json = Post("/api/1.3/file",
+                $"{{\"app_name\":\"{J(name)}\",\"app_secret\":\"{J(secret)}\",\"fileid\":\"{J(fileid)}\"}}");
+            var r = Parse(json);
+            if (!r.ok) {
+                response.success = false;
+                response.message = r.message ?? "Failed to download file.";
+                return null;
+            }
+            
+            string hexData = r.Get("contents");
+            if (string.IsNullOrEmpty(hexData)) return null;
+            
+            try {
+                // Convert hex string to byte array
+                byte[] bytes = new byte[hexData.Length / 2];
+                for (int i = 0; i < bytes.Length; i++) {
+                    bytes[i] = Convert.ToByte(hexData.Substring(i * 2, 2), 16);
+                }
+                return bytes;
+            } catch { return null; }
+        }
+
+        // ────────────────────────────────────────────────────────────
         //  log()
         // ────────────────────────────────────────────────────────────
         public void log(string message)
@@ -271,8 +335,46 @@ namespace FindexAuth
         // ────────────────────────────────────────────────────────────
         public static string GetHWID()
         {
-            try { return WindowsIdentity.GetCurrent().User?.Value ?? Environment.MachineName; }
+            try { 
+                string result = "";
+                var p = new Process();
+                p.StartInfo.FileName = "cmd.exe";
+                p.StartInfo.Arguments = "/c wmic diskdrive get serialnumber";
+                p.StartInfo.UseShellExecute = false;
+                p.StartInfo.RedirectStandardOutput = true;
+                p.StartInfo.CreateNoWindow = true;
+                p.Start();
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit();
+                
+                string[] lines = output.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                if (lines.Length > 1) {
+                    result = lines[1].Trim();
+                }
+                
+                if (string.IsNullOrEmpty(result)) 
+                    result = WindowsIdentity.GetCurrent().User?.Value ?? Environment.MachineName;
+                
+                return result.Replace(" ", "");
+            }
             catch { return Environment.MachineName; }
+        }
+
+        // ────────────────────────────────────────────────────────────
+        //  HTTP GET — plain string via WebClient
+        // ────────────────────────────────────────────────────────────
+        private string Get(string endpoint)
+        {
+            try
+            {
+                using (var wc = new WebClient())
+                {
+                    wc.Proxy = null;
+                    wc.Headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+                    return wc.DownloadString(apiUrl + endpoint);
+                }
+            }
+            catch { return "{}"; }
         }
 
         // ────────────────────────────────────────────────────────────
@@ -302,14 +404,14 @@ namespace FindexAuth
         // ────────────────────────────────────────────────────────────
         //  JSON escape helper (no external libs needed)
         // ────────────────────────────────────────────────────────────
-        private static string J(string s) =>
+        private string J(string s) =>
             (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")
                      .Replace("\n", "\\n").Replace("\r", "\\r");
 
         // ────────────────────────────────────────────────────────────
         //  Lightweight JSON parser — extracts flat key/value pairs
         // ────────────────────────────────────────────────────────────
-        private static ParsedJson Parse(string json)
+        private ParsedJson Parse(string json, bool verifySig = true)
         {
             var p = new ParsedJson();
             if (string.IsNullOrWhiteSpace(json)) return p;
@@ -322,10 +424,40 @@ namespace FindexAuth
 
             // store raw json for sub-queries
             p.raw = json;
+
+            // Security check
+            if (verifySig)
+            {
+                string sig = ExtractStr(json, "__sig");
+                if (string.IsNullOrEmpty(sig) || !VerifySignature(json, sig))
+                {
+                    p.ok = false;
+                    p.message = "Security Error: Signature verification failed. Possible server spoofing detected.";
+                }
+            }
+
             return p;
         }
 
-        private static string ExtractStr(string json, string key)
+        private bool VerifySignature(string json, string signature)
+        {
+            try {
+                int sigIdx = json.IndexOf(",\"__sig\"");
+                if (sigIdx < 0) return false;
+                string payload = json.Substring(0, sigIdx) + "}";
+                
+                byte[] dataToVerify = Encoding.UTF8.GetBytes(payload);
+                byte[] sigBytes = Convert.FromBase64String(signature);
+
+                // Note: ImportSubjectPublicKeyInfo is available in .NET Core 3.0+ and .NET 5+
+                using (var rsa = RSA.Create()) {
+                    rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(this.rsaPublicKey), out _);
+                    return rsa.VerifyData(dataToVerify, sigBytes, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+            } catch { return false; }
+        }
+
+        private string ExtractStr(string json, string key)
         {
             string search = $"\"{key}\":";
             int idx = json.IndexOf(search, StringComparison.OrdinalIgnoreCase);

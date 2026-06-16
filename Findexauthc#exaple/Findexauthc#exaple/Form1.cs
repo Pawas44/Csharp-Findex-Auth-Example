@@ -21,7 +21,9 @@ namespace Findexauthc_exaple
         private static string APP_SECRET = "5715b39369d3a6a763992813c037bf335a368f94f9d82287be12389f4d0ba4de";
         private static string APP_VER = "1.0";
         private static string SERVER_URL = "https://findexauth.online";
-        public static api Auth = new api(APP_NAME, OWNER_ID, APP_SECRET, APP_VER, SERVER_URL);
+        // [SECURITY UPGRADE] Add your RSA Public Key here to prevent DNS spoofing (Found in your server console)
+        private static string RSA_PUB_KEY = ""; 
+        public static api Auth = new api(APP_NAME, OWNER_ID, APP_SECRET, APP_VER, SERVER_URL, RSA_PUB_KEY);
         public Form1()
         {
             InitializeComponent();

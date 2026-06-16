@@ -1,4 +1,4 @@
-﻿using FindexAuth;
+using FindexAuth;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -18,7 +18,9 @@ namespace Findexauthc_exaple
         private static string APP_SECRET = "f55a808d796e96765b56ac925798f5f82a85b868181140d40dd4f9e7c34b4104";
         private static string APP_VER = "1.1";
         private static string SERVER_URL = "http://localhost:5001"; // Yeh port 5001 hi hona chahiye!
-        public static api Auth = new api(APP_NAME, OWNER_ID, APP_SECRET, APP_VER, SERVER_URL);
+        // [SECURITY UPGRADE] Add your RSA Public Key here to prevent DNS spoofing (Found in your server console)
+        private static string RSA_PUB_KEY = ""; 
+        public static api Auth = new api(APP_NAME, OWNER_ID, APP_SECRET, APP_VER, SERVER_URL, RSA_PUB_KEY);
         public Form2()
         {
             InitializeComponent();
